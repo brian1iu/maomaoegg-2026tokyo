@@ -149,6 +149,7 @@
 
     .input-field, .select-field { border: 1px solid var(--border); background: #FFFFFF; color: var(--ink); border-radius: var(--radius-sm); padding: 8px 10px; font-size: 13px; outline: none; width: 100%; }
     .input-field.grow { flex: 1; min-width: 180px; width: auto; }
+    .input-field.cat-input { width: 190px; }
     .select-field.auto { width: auto; }
     .input-field:focus, .select-field:focus { border-color: var(--forest); }
 
@@ -263,6 +264,7 @@
       .grid-3, .grid-2, .itin-grid, .todo-form-grid, .day-meta-grid, .expense-form-grid { grid-template-columns: 1fr; }
       .countdown-box { width: 100%; }
       .expense-amt-wrap { text-align: left; }
+      .input-field.cat-input { width: 100%; }
     }
     @media (max-width: 520px) { .weather-days-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   </style>
@@ -415,13 +417,13 @@
       <div class="card" id="itinerary-detail"></div>
     </section>
 
-    <!-- 分頁 3：必買清單（新增） -->
+    <!-- 分頁 3：必買清單（支援自由輸入新分類） -->
     <section id="tab-mustbuy" class="tab-panel">
       <div class="card">
         <div class="section-head">
           <div>
             <h3>🛍️ 東京必買伴手禮 &amp; 超商清單</h3>
-            <p>依購買地點分類整理，支援兩人即時同步勾選、新增自訂品項與單筆刪除</p>
+            <p>可直接輸入新地點／分類名稱（會自動建立新卡片），支援兩人即時同步勾選與刪除</p>
           </div>
           <span class="save-badge sync-badge-js">☁️ 雲端同步就緒</span>
         </div>
@@ -432,7 +434,8 @@
         <div class="progress-wrap"><div class="progress-bar accent" id="mustbuy-total-bar"></div></div>
         <form id="add-mustbuy-form" class="form-row" style="padding-top:4px; border-top:none;">
           <input type="text" id="new-mustbuy-input" class="input-field grow" placeholder="新增必買項目（例如：NY 起司奶油脆餅）" required />
-          <select id="new-mustbuy-category" class="select-field auto"></select>
+          <input type="text" id="new-mustbuy-category" class="input-field cat-input" list="mustbuy-category-list" placeholder="地點/分類（可自行輸入）" required />
+          <datalist id="mustbuy-category-list"></datalist>
           <button type="submit" class="btn btn-primary">+ 加入必買</button>
         </form>
       </div>
@@ -589,7 +592,7 @@
   </main>
 
   <footer>
-    2026 東京 7天6夜冬季浪漫旅行手冊 ‧ 劉大貓 &amp; 吳阿毛 ‧ 已啟用 Firebase 雲端即時同步（v16）
+    2026 東京 7天6夜冬季浪漫旅行手冊 ‧ 劉大貓 &amp; 吳阿毛 ‧ 已啟用 Firebase 雲端即時同步（v17）
   </footer>
 
   <div class="modal-backdrop" id="confirm-modal">
@@ -889,9 +892,7 @@
           id: 'familymart',
           name: '全家 FamilyMart',
           icon: '🏪',
-          items: [
-            { id: 'mb_fm_1', text: '追熟白桃半分優格' }
-          ]
+          items: [{ id: 'mb_fm_1', text: '追熟白桃半分優格' }]
         },
         {
           id: 'seven_eleven',
@@ -1208,39 +1209,97 @@
         });
       }
 
-      /* 必買清單 */
-      function populateMustbuyCategories() {
-        const select = document.getElementById('new-mustbuy-category'); if (!select) return; select.innerHTML = '';
-        DEFAULT_MUSTBUY_CATEGORIES.forEach(function (cat) { const opt = document.createElement('option'); opt.value = cat.id; opt.textContent = cat.icon + ' ' + cat.name; select.appendChild(opt); });
-      }
-
+      /* 必買清單：支援自由新增地點/分類 */
       function renderMustbuy() {
-        const grid = document.getElementById('mustbuy-grid'); if (!grid) return;
-        let totalItems = 0, checkedItems = 0; grid.innerHTML = '';
+        const grid = document.getElementById('mustbuy-grid');
+        const datalist = document.getElementById('mustbuy-category-list');
+        if (!grid) return;
+
+        // 整理所有分類（預設分類 + 自訂新分類）
+        const catMap = {};
+        const orderedCats = [];
+
         DEFAULT_MUSTBUY_CATEGORIES.forEach(function (cat) {
-          const allItems = cat.items.filter(function (i) { return mustbuyState.removedDefaults.indexOf(i.id) === -1; }).concat(mustbuyState.custom.filter(function (i) { return i.categoryId === cat.id; }));
-          const catDone = allItems.filter(function (i) { return Boolean(mustbuyState.checked[i.id]); }).length;
-          totalItems += allItems.length; checkedItems += catDone;
-          const card = document.createElement('div'); card.className = 'card'; card.style.marginBottom = '0';
-          card.innerHTML = `<div style="display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--border); padding-bottom:10px;"><strong style="font-size:15px;">${cat.icon} ${escapeHtml(cat.name)}</strong><span class="pill ${catDone === allItems.length && allItems.length > 0 ? 'pill-forest' : 'pill-neutral'}">${catDone} / ${allItems.length}</span></div><ul class="pack-list"></ul>`;
+          const obj = { id: cat.id, name: cat.name, icon: cat.icon, items: [] };
+          cat.items.forEach(function (item) {
+            if (mustbuyState.removedDefaults.indexOf(item.id) === -1) {
+              obj.items.push({ id: item.id, text: item.text, isDefault: true });
+            }
+          });
+          catMap[cat.id] = obj;
+          catMap['name:' + cat.name] = obj;
+          orderedCats.push(obj);
+        });
+
+        mustbuyState.custom.forEach(function (c) {
+          let target = null;
+          if (c.categoryId && catMap[c.categoryId]) {
+            target = catMap[c.categoryId];
+          } else {
+            const cName = (c.categoryName || c.categoryId || '其他必買').trim();
+            if (catMap['name:' + cName]) {
+              target = catMap['name:' + cName];
+            } else {
+              target = { id: 'custom_' + cName, name: cName, icon: '🛍️', items: [] };
+              catMap['name:' + cName] = target;
+              orderedCats.push(target);
+            }
+          }
+          target.items.push({ id: c.id, text: c.text, isDefault: false });
+        });
+
+        // 更新 datalist 快速建議清單
+        if (datalist) {
+          datalist.innerHTML = orderedCats.map(function (c) {
+            return '<option value="' + escapeHtml(c.name) + '"></option>';
+          }).join('');
+        }
+
+        let totalItems = 0, checkedItems = 0;
+        grid.innerHTML = '';
+
+        orderedCats.forEach(function (cat) {
+          const catDone = cat.items.filter(function (i) { return Boolean(mustbuyState.checked[i.id]); }).length;
+          totalItems += cat.items.length;
+          checkedItems += catDone;
+
+          const card = document.createElement('div');
+          card.className = 'card';
+          card.style.marginBottom = '0';
+          card.innerHTML = `<div style="display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--border); padding-bottom:10px;"><strong style="font-size:15px;">${cat.icon} ${escapeHtml(cat.name)}</strong><span class="pill ${catDone === cat.items.length && cat.items.length > 0 ? 'pill-forest' : 'pill-neutral'}">${catDone} / ${cat.items.length}</span></div><ul class="pack-list"></ul>`;
           const ul = card.querySelector('.pack-list');
-          if (allItems.length === 0) { ul.innerHTML = '<li style="font-size:12px; color:var(--muted); padding:6px 0;">此分類目前沒有項目</li>'; }
-          else {
-            allItems.forEach(function (item) {
+
+          if (cat.items.length === 0) {
+            ul.innerHTML = '<li style="font-size:12px; color:var(--muted); padding:6px 0;">此分類目前沒有項目</li>';
+          } else {
+            cat.items.forEach(function (item) {
               const isChecked = Boolean(mustbuyState.checked[item.id]);
-              const li = document.createElement('li'); li.className = 'pack-item' + (isChecked ? ' checked' : '');
+              const li = document.createElement('li');
+              li.className = 'pack-item' + (isChecked ? ' checked' : '');
               li.innerHTML = `<div class="pack-label accent-check ${isChecked ? 'checked' : ''}" role="checkbox" aria-checked="${isChecked}" tabindex="0"><div class="check-box">✓</div><span class="pack-text">${escapeHtml(item.text)}</span></div><button type="button" class="action-btn del-btn" title="刪除">刪除</button>`;
-              li.querySelector('.pack-label').addEventListener('click', function () { mustbuyState.checked[item.id] = !mustbuyState.checked[item.id]; saveJSON(KEYS.mustbuy, mustbuyState); renderMustbuy(); showToast('✓ 已同步必買清單'); });
+              li.querySelector('.pack-label').addEventListener('click', function () {
+                mustbuyState.checked[item.id] = !mustbuyState.checked[item.id];
+                saveJSON(KEYS.mustbuy, mustbuyState);
+                renderMustbuy();
+                showToast('✓ 已同步必買清單');
+              });
               li.querySelector('.del-btn').addEventListener('click', function () {
-                if (cat.items.some(function (d) { return d.id === item.id; })) { if (mustbuyState.removedDefaults.indexOf(item.id) === -1) mustbuyState.removedDefaults.push(item.id); }
-                else { mustbuyState.custom = mustbuyState.custom.filter(function (c) { return c.id !== item.id; }); }
-                delete mustbuyState.checked[item.id]; saveJSON(KEYS.mustbuy, mustbuyState); renderMustbuy(); showToast('已移除並同步');
+                if (item.isDefault) {
+                  if (mustbuyState.removedDefaults.indexOf(item.id) === -1) mustbuyState.removedDefaults.push(item.id);
+                } else {
+                  mustbuyState.custom = mustbuyState.custom.filter(function (c) { return c.id !== item.id; });
+                }
+                delete mustbuyState.checked[item.id];
+                saveJSON(KEYS.mustbuy, mustbuyState);
+                renderMustbuy();
+                showToast('已移除並同步');
               });
               ul.appendChild(li);
             });
           }
           grid.appendChild(card);
         });
+
         const pct = totalItems === 0 ? 0 : Math.round((checkedItems / totalItems) * 100);
         document.getElementById('mustbuy-total-text').textContent = '已買到 ' + checkedItems + ' / ' + totalItems + ' 項';
         document.getElementById('mustbuy-total-pct').textContent = pct + '%';
@@ -1408,9 +1467,25 @@
 
         document.getElementById('add-mustbuy-form').addEventListener('submit', function (e) {
           e.preventDefault();
-          const inputEl = document.getElementById('new-mustbuy-input'), text = inputEl.value.trim(); if (!text) return;
-          mustbuyState.custom.push({ id: 'mbc_' + Date.now() + '_' + Math.floor(Math.random() * 1000), categoryId: document.getElementById('new-mustbuy-category').value, text: text });
-          saveJSON(KEYS.mustbuy, mustbuyState); inputEl.value = ''; renderMustbuy(); showToast('✓ 已加入並同步');
+          const inputEl = document.getElementById('new-mustbuy-input');
+          const catEl = document.getElementById('new-mustbuy-category');
+          const text = inputEl.value.trim();
+          const catName = catEl.value.trim();
+          if (!text || !catName) return;
+
+          const matchedDef = DEFAULT_MUSTBUY_CATEGORIES.find(function (c) { return c.name === catName; });
+          const newItem = {
+            id: 'mbc_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+            text: text,
+            categoryName: catName
+          };
+          if (matchedDef) newItem.categoryId = matchedDef.id;
+
+          mustbuyState.custom.push(newItem);
+          saveJSON(KEYS.mustbuy, mustbuyState);
+          inputEl.value = '';
+          renderMustbuy();
+          showToast('✓ 已加入「' + catName + '」並同步');
         });
 
         document.getElementById('add-item-form').addEventListener('submit', function (e) {
@@ -1447,7 +1522,7 @@
 
       try {
         updateCountdown(); populateTodoCategories(); renderTodos(); renderItinerary();
-        populateMustbuyCategories(); renderMustbuy();
+        renderMustbuy();
         populatePackingCategories(); renderPacking(); renderExpenses(); initEvents();
         populateWeatherLocations(); fetchTokyoWeather(false);
       } catch (err) { console.error('初始化錯誤:', err); }
